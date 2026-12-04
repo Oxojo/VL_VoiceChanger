@@ -85,7 +85,7 @@ function lockSettings(active) {
   document.body.dataset.streaming = String(active);
   const controls = document.querySelectorAll(
     "#streamBackend, #llvcInstall, #llvcVoice, #llvcRefresh, #modelSelect, #deviceSelect, #ortDevice, #featureCache, #streamPreset, #outputSr, #pitch, #rmsMix, #denoise, #dehum, " +
-    "#speaker, #seed, #hop, #context, #crossfade, #liveDebug, #convertBtn, #recordBtn, input[name=mode]",
+    "#speaker, #seed, #hop, #context, #crossfade, #liveDebug, #micNoiseSuppression, #convertBtn, #recordBtn, input[name=mode]",
   );
   for (const el of controls) {
     if (active) { el.dataset.liveDisabled = String(el.disabled); el.disabled = true; }
@@ -147,7 +147,8 @@ class LiveSession {
           context: Number($("context").value), crossfade: Number($("crossfade").value),
           denoise: Number($("denoise").value), dehum: Number($("dehum").value),
         };
-        if (this.debug) this.debug.settings = { ...settings, client_preset: $("streamPreset").value };
+        if (this.debug) this.debug.settings = { ...settings, client_preset: $("streamPreset").value,
+          mic_noise_suppression: $("micNoiseSuppression").checked };
         this.ws.send(JSON.stringify(settings));
       };
       this.ws.onmessage = (event) => {
@@ -219,7 +220,9 @@ class LiveSession {
     if (this.closed) return;
     show("マイクの使用を許可してください…");
     const media = await navigator.mediaDevices.getUserMedia({ audio: {
-      channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+      channelCount: 1, echoCancellation: false, autoGainControl: false,
+      // ?????????????????????????????? OFF?
+      noiseSuppression: $("micNoiseSuppression").checked,
     } });
     if (this.closed) { media.getTracks().forEach((t) => t.stop()); return; }
     this.media = media;

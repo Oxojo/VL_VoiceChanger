@@ -49,7 +49,9 @@ class TestDevLauncher(unittest.TestCase):
                         self.fail("dev server did not become ready")
                     time.sleep(0.1)
             with urlopen(base) as response:
-                self.assertIn("liveStartBtn", response.read().decode())
+                page = response.read().decode()
+                self.assertIn("liveStartBtn", page)
+                self.assertIn("micNoiseSuppression", page)
             with urlopen(base + "/static/live.js") as response:
                 self.assertEqual(response.status, 200)
             with urlopen(base + "/api/models") as response:
