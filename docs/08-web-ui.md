@@ -114,6 +114,16 @@ python -m engine serve
 5. **停止して残りを再生**を押すと、マイクを停止して送信待ちと残りの完成フレームを処理する。
    さらに **すぐに切断**を押すと残りを破棄して停止する。停止後は再開できる。
 
+入力音声はマイクのサンプリング周波数（通常 44.1 / 48 kHz）から 16 kHz へ落とす際、
+FIR ローパスで 8 kHz 以上を除去してから間引く。単純な数サンプル平均だけでは 8 kHz 付近が
+数 dB しか減らず、マイクの高域ノイズが音声帯へ折り返して「サラサラしたノイズ」になるため。
+このフィルタで 12 kHz の入力は約 −110 dB まで減衰する（実装は `engine/web/static/stream-audio.js`）。
+
+**マイクのノイズ抑制（ブラウザ・試験）** をオンにすると、`getUserMedia` の
+`noiseSuppression` を有効にしてから取り込む。ファン・空調などの定常ノイズには効くが、
+声質が変わる場合があるため既定は OFF。RVC / LLVC のどちらでも使える。
+**出力音量を入力に合わせる（LLVC）** は、発話中の長期音量を入力に合わせる（既定 ON）。
+
 低遅延プリセットの計測根拠・比較方法は [15-low-latency-preset.md](15-low-latency-preset.md) を参照。
 
 既定設定では最初の推論までに **700 ms** の入力が必要で、推論・通信・再生の時間が加わる。
@@ -144,6 +154,14 @@ ContentVec と RMVPE も CUDA 優先で動かす。既定の CPU 設定は従来
 直近300出力の p50 / p95 / 最大値と、音声を含まない診断JSONを保存できる。
 通常モードは従来のバイナリ音声プロトコルを維持する。
 実測・推定・未計測の範囲は [14-streaming-debug.md](14-streaming-debug.md) を参照。
+
+### 特徴量キャッシュ（試験）
+
+マイク変換の「特徴量キャッシュ」をオンにすると、重なった古いF0 / ContentVec特徴量を再利用する。
+境界は設定したcontext以上（最低100 ms）再計算し、20 msの特徴量位置が変わる場合は全量計算へ戻す。
+入力蓄積設定は変えないが、非因果モデルの結果は完全一致しないため、既定OFF。
+画面とdebug JSONに再利用・省略フレーム数を表示する。ファイル変換には適用しない。
+[詳細・同じWAVでの比較方法](16-stream-feature-cache.md)。
 
 ## 3. GPU での実測（2026-10-28 / RTX 3060 Laptop 6 GB）
 
@@ -235,6 +253,7 @@ curl -s "http://127.0.0.1:8765/api/denoise/<id>/audio" -o cleaned.wav
    `{"type":"start","model":"tsukuyomi/tsukuyomi-normal1","device":"auto","hop":0.5,"context":0.15,"crossfade":0.05}`。
    `pitch`, `speaker`, `rms_mix`, `seed`, `output_sr`, `ort_cuda`, `debug`（後二者は既定 false）も指定できる。
    `warmup` は既定 true。false は事前準備を省略する診断用で、通常は変更しない。
+   `feature_cache` は既定 false。true は境界再計算付き特徴量キャッシュの試験。
    `denoise` / `dehum` は 0 のみ。範囲外の設定や未定義フィールドは拒否される。
 2. サーバーから `{"type":"ready","input_sr":16000,"output_sr":40000,...}` が返る。
    `buffer_ms` は入力蓄積の下限で、実測遅延ではない。
