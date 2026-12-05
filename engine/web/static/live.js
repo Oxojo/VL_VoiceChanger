@@ -3,9 +3,6 @@ import { StreamDebug } from "./stream-debug.js";
 
 const $ = (id) => document.getElementById(id);
 const MAX_PENDING_SAMPLES = 32000; // two seconds of unacknowledged input audio
-// 1 パケットずつ ACK を待つと、往復 20 ms を超えた分がそのまま入力待ちとして積み上がる。
-// 3 パケットまで先送りし、ACK は処理済みの通知として順に消費する。
-const MAX_INFLIGHT = 3;
 let session = null;
 let lastDebug = null;
 let llvcInstalled = false;
@@ -194,8 +191,9 @@ class LiveSession {
             resolve();
           } else if (message.type === "ack") {
             this.recordDebug(message);
-            // ACK は送信順に届くので、最も古い未確認パケットの分だけ待ちを減らす。
-            this.pendingSamples -= this.inflight.shift() ?? 0;
+            // ACK は送信順に届く。処理済みの最も古いパケット分だけ待ちを減らす。
+            const acked = this.inflight.shift();
+            this.pendingSamples -= acked ? acked.samples : 0;
             this.stats(message);
             this.pump();
             this.updateDebugState();
@@ -336,15 +334,17 @@ class LiveSession {
 
   pump() {
     if (this.closed || !this.ready || this.ws.readyState !== WebSocket.OPEN) return;
-    while (this.inflight.length < MAX_INFLIGHT) {
+    // 到着した音声は ACK を待たずに送る。ACK 待ちにすると、往復時間が
+    // パケット長 20 ms を超えた分だけ入力待ちが積み上がり、やがて上限で停止する。
+    // 詰まりは pendingSamples の上限（2 秒）で検出する。
+    while (this.queue.length) {
       const packet = this.queue.shift();
-      if (!packet) break;
       const samples = this.debug ? packet.samples : packet;
-      this.inflight.push(samples.length);
+      this.inflight.push({ samples: samples.length, sentMs: performance.now() });
       this.markDebugSend(packet);
       this.ws.send(samples.buffer);
     }
-    if (!this.queue.length && this.stopping && this.captureStopped && !this.stopSent) {
+    if (this.stopping && this.captureStopped && !this.stopSent) {
       this.stopSent = true;
       this.markDebugSend({ receivedMs: performance.now(),
         captureEnd: this.captureOrigin + this.totalSamples / 16000 });

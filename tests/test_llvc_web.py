@@ -46,7 +46,7 @@ class TestLLVCWeb(unittest.TestCase):
                 self.assertEqual(ready['type'], 'ready')
                 self.assertEqual(ready['backend'], 'llvc')
                 self.assertEqual(ready['output_sr'], 16000)
-                self.assertEqual(ready['playback_lead_ms'], 80)
+                self.assertEqual(ready['playback_lead_ms'], 120)
                 self.assertEqual(ready['feature_providers'], {})
                 output = []
                 for _ in range(8):

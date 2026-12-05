@@ -172,7 +172,7 @@ def register_stream_routes(app, manager) -> None:
                 "runtime_validation_max_error": getattr(stream, "validation_max_error", None),
                 "preflight": getattr(stream, "preflight", None),
                 "feature_providers": feature_providers(stream.converter) if req.backend == "rvc" else {},
-                "playback_lead_ms": 80 if req.backend == "llvc" else 50,
+                "playback_lead_ms": 120 if req.backend == "llvc" else 50,
                 "warmup_ms": stream.warmup_seconds * 1000,
                 "feature_cache": {"enabled": req.feature_cache,
                                   "guard_ms": stream.feature_cache.guard_frames * 10 if req.feature_cache else 0},
