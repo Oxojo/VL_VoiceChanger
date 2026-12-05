@@ -52,6 +52,7 @@ class TestDevLauncher(unittest.TestCase):
                 page = response.read().decode()
                 self.assertIn("liveStartBtn", page)
                 self.assertIn("micNoiseSuppression", page)
+                self.assertIn("llvcNormalize", page)
             with urlopen(base + "/static/live.js") as response:
                 self.assertEqual(response.status, 200)
             with urlopen(base + "/api/models") as response:

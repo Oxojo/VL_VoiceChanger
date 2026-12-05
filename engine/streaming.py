@@ -9,6 +9,7 @@ implementation.  Call push() from a worker, never from an audio callback.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 
@@ -42,6 +43,94 @@ class StreamStats:
     @property
     def max_inference_ms(self) -> float:
         return max(self.latencies, default=0.0) * 1000.0
+
+
+class LevelNormalizer:
+    """区間ごとに、出力の長期音量を入力へゆっくり合わせる。
+
+    変換モデルは入力より小さい音を返すことがある（LLVC は約 6 dB 小さい）。
+    発話中だけ入力・出力のパワー包絡を追い、無音ではゲインを保持する。
+    出力ピークが上限を超えないようゲインを制限し、クリップはしない。
+
+    圧縮器ではない。音量の急変をならすため、応答は数百 ms 単位。
+    """
+
+    def __init__(
+        self,
+        sample_rate: int = SAMPLE_RATE,
+        frame_ms: float = 13.0,
+        window_ms: float = 400.0,
+        min_gain: float = 0.25,
+        max_gain: float = 3.0,
+        ceiling: float = 0.95,
+        gate_db: float = -50.0,
+        out_gate_db: float = -60.0,
+    ):
+        self.frame = max(1, int(round(sample_rate * frame_ms / 1000.0)))
+        self.alpha = 1.0 - math.exp(-frame_ms / window_ms)
+        self.min_gain = float(min_gain)
+        self.max_gain = float(max_gain)
+        self.ceiling = float(ceiling)
+        self.gate = 10 ** (gate_db / 20.0)
+        self.out_gate = 10 ** (out_gate_db / 20.0)
+        self.reset()
+
+    def reset(self) -> None:
+        self.in_power: float | None = None
+        self.out_power: float | None = None
+        self.peak = 0.0
+        self.gain = 1.0
+
+    def process(self, source: np.ndarray, output: np.ndarray) -> np.ndarray:
+        """source と同じ長さの output にゲインを掛けて返す。"""
+        src_all = np.asarray(source, dtype=np.float32).reshape(-1)
+        out_all = np.asarray(output, dtype=np.float32).reshape(-1)
+        size = min(src_all.size, out_all.size)
+        if size == 0:
+            return out_all
+        result = out_all.copy()
+        previous = self.gain
+
+        for start in range(0, size, self.frame):
+            stop = min(start + self.frame, size)
+            src = src_all[start:stop].astype(np.float64)
+            out = out_all[start:stop].astype(np.float64)
+            in_rms = float(np.sqrt(np.mean(src * src))) if src.size else 0.0
+            out_rms = float(np.sqrt(np.mean(out * out))) if out.size else 0.0
+
+            # 入力も出力もある程度の音がある区間だけでレベルを測る。
+            if in_rms >= self.gate and out_rms >= self.out_gate:
+                self.in_power = self._smooth(self.in_power, in_rms * in_rms)
+                self.out_power = self._smooth(self.out_power, out_rms * out_rms)
+
+            target = self.gain
+            if self.in_power and self.out_power and self.out_power > 1e-12:
+                target = math.sqrt(self.in_power / self.out_power)
+            target = min(self.max_gain, max(self.min_gain, target))
+
+            # いまの区間のピークが上限を超えない範囲に抑える。
+            peak = float(np.max(np.abs(out))) if out.size else 0.0
+            self.peak = max(peak, self.peak * 0.94)  # 13 ms フレームで約 200 ms の減衰
+            if self.peak > 1e-6:
+                target = min(target, self.ceiling / self.peak)
+            target = max(target, 0.05)
+
+            # 下げるときは速く、上げるときはゆっくり（ポンピングを避ける）。
+            rate = 0.25 if target < self.gain else 0.03
+            self.gain += rate * (target - self.gain)
+
+            gains = np.linspace(previous, self.gain, stop - start, dtype=np.float32)
+            result[start:stop] = (out * gains).astype(np.float32)
+            previous = self.gain
+
+        if size < out_all.size:
+            result[size:] = (out_all[size:] * self.gain).astype(np.float32)
+        return np.clip(result, -1.0, 1.0)
+
+    def _smooth(self, value: float | None, current: float) -> float:
+        if value is None:
+            return current
+        return value + self.alpha * (current - value)
 
 
 class StreamingChunkedConverter:

@@ -12,7 +12,7 @@ import time
 import numpy as np
 import torch
 
-from ..streaming import StreamStats
+from ..streaming import LevelNormalizer, StreamStats
 from . import assets
 from .model import Net
 
@@ -22,7 +22,7 @@ class LLVCStream:
     feature_cache = None
     fade_frames = 0
 
-    def __init__(self, model, runtime=None):
+    def __init__(self, model, runtime=None, normalize: bool = False):
         self.model = model
         self.runtime = runtime or model
         self.runtime_name = getattr(runtime, "name", f"PyTorch {next(model.parameters()).device.type.upper()}")
@@ -34,6 +34,9 @@ class LLVCStream:
         self.context_frames = model.L / 160
         self.warmup_seconds = 0.0
         self.restore_threads = None
+        # 既定は無効。参照実装との一致を保つテストと、生の出力を見る比較用。
+        self.normalize = bool(normalize)
+        self.normalizer = LevelNormalizer(frame_ms=self.chunk_samples / 16.0) if normalize else None
         if not model.lookahead or self.chunk_samples < 2 * model.L:
             raise ValueError('このアダプタは公式LLVCのlookahead付き設定専用です')
         self.reset()
@@ -48,6 +51,8 @@ class LLVCStream:
         self.skip = self.model.L
         self.received = self.emitted = 0
         self.stats = StreamStats()
+        if self.normalizer is not None:
+            self.normalizer.reset()
         self.closed = self.failed = False
 
     def close(self):
@@ -68,6 +73,8 @@ class LLVCStream:
         if audio.size != self.chunk_samples or not np.isfinite(audio).all():
             self.failed = True
             raise ValueError('LLVCが不正な長さ/非有限値の音声を返しました。再接続してください')
+        if self.normalizer is not None:
+            audio = self.normalizer.process(body, audio)
         self.buffers = tuple(states[:3])
         self.pre_context = states[3]
         self.previous = body[-2*self.model.L:].copy()
@@ -126,7 +133,7 @@ class LLVCStream:
         return result
 
 
-def load_stream(device, cache, warmup=True, model_id="llvc-default"):
+def load_stream(device, cache, warmup=True, model_id="llvc-default", normalize=True):
     checkpoint = assets.resolve_voice(model_id)
     if not checkpoint.is_file():
         raise ValueError('LLVCモデルがありません。「LLVCモデルを取得」を実行してください')
@@ -145,7 +152,7 @@ def load_stream(device, cache, warmup=True, model_id="llvc-default"):
             if old[1:] != key[1:]:
                 del cache[old]
         cache[key] = model
-    stream = LLVCStream(cache[key])
+    stream = LLVCStream(cache[key], normalize=normalize)
     # Tiny CPU chunks suffer from large thread pools. The server reserves all
     # conversion work for this session, then closes it on the same executor.
     if device == 'cpu':

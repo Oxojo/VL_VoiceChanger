@@ -81,6 +81,16 @@ class TestLLVCStream(unittest.TestCase):
                 one.push(bad)
             self.assertEqual(one.received, before)
 
+    def test_normalized_stream_keeps_length_and_is_finite(self):
+        stream = LLVCStream(self.model, normalize=True)
+        audio = np.random.default_rng(9).normal(0, .1, 3200).astype(np.float32)
+        pieces = [stream.push(audio[i:i+320]) for i in range(0, audio.size, 320)]
+        pieces.append(stream.flush())
+        result = np.concatenate(pieces)
+        self.assertEqual(result.size, audio.size)
+        self.assertTrue(np.isfinite(result).all())
+        self.assertLessEqual(float(np.abs(result).max()), 1.0)
+
     def test_bad_model_output_is_fatal_not_retried(self):
         stream = LLVCStream(self.model)
         with patch.object(self.model, 'forward', return_value=(torch.zeros(1,1,3), *stream.buffers, stream.pre_context)):

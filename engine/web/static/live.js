@@ -88,7 +88,7 @@ function lockSettings(active) {
   document.body.dataset.streaming = String(active);
   const controls = document.querySelectorAll(
     "#streamBackend, #llvcInstall, #llvcVoice, #llvcRefresh, #modelSelect, #deviceSelect, #ortDevice, #featureCache, #streamPreset, #outputSr, #pitch, #rmsMix, #denoise, #dehum, " +
-    "#speaker, #seed, #hop, #context, #crossfade, #liveDebug, #micNoiseSuppression, #convertBtn, #recordBtn, input[name=mode]",
+    "#speaker, #seed, #hop, #context, #crossfade, #liveDebug, #micNoiseSuppression, #llvcNormalize, #convertBtn, #recordBtn, input[name=mode]",
   );
   for (const el of controls) {
     if (active) { el.dataset.liveDisabled = String(el.disabled); el.disabled = true; }
@@ -140,6 +140,7 @@ class LiveSession {
         const settings = isLLVC() ? {
           type: "start", backend: "llvc", model: $("llvcVoice").value,
           device: $("deviceSelect").value, debug: Boolean(this.debug),
+          normalize: $("llvcNormalize").checked,
         } : {
           type: "start", model: $("modelSelect").value, device: $("deviceSelect").value,
           ort_cuda: $("ortDevice").value === "cuda",

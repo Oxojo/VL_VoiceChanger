@@ -19,6 +19,8 @@ def main():
     parser.add_argument('--output', type=Path)
     parser.add_argument('--model', default='llvc-default', help='LLVC voice ID, e.g. llvc:my-voice')
     parser.add_argument('--device', choices=['cpu', 'cuda'], default='cpu')
+    parser.add_argument('--no-normalize', action='store_true',
+                        help='出力音量を入力に合わせない（生の出力を確認する）')
     args = parser.parse_args()
     if not args.download and args.input is None:
         parser.error('specify --download and/or --input')
@@ -31,7 +33,7 @@ def main():
     audio = load_mono(args.input, 16000)
     if not audio.size:
         parser.error("入力音声が空です")
-    stream = load_stream(args.device, {}, model_id=args.model)
+    stream = load_stream(args.device, {}, model_id=args.model, normalize=not args.no_normalize)
     outputs = []
     started = time.perf_counter()
     try:

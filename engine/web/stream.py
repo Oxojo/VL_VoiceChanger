@@ -35,6 +35,7 @@ class StreamRequest(BaseModel):
     debug: bool = False
     warmup: bool = True
     feature_cache: bool = False
+    normalize: bool = True
     pitch: int = Field(default=0, ge=-24, le=24)
     speaker: int = Field(default=0, ge=0, le=255)
     rms_mix: float = Field(default=0.25, ge=0, le=1)
@@ -66,7 +67,8 @@ class StreamRequest(BaseModel):
                     or self.output_sr not in (0, 16000)):
                 raise ValueError("LLVCはLLVC用に学習した声を使います。RVCモデル・ピッチ・話者・ONNX・特徴量キャッシュ等の設定は直接使えません")
             from ..llvc.streaming import load_stream
-            return load_stream(device, manager._llvc_models, warmup=self.warmup, model_id=self.model)
+            return load_stream(device, manager._llvc_models, warmup=self.warmup,
+                               model_id=self.model, normalize=self.normalize)
         if self.denoise != 0 or self.dehum != 0:
             raise ValueError("ストリーミングではノイズ除去とハム除去を 0 にしてください")
         if self.output_sr and self.output_sr % 100:
