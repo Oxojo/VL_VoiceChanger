@@ -160,7 +160,7 @@ test("playback counts underruns and rejects excessive queued latency", () => {
   player.stop();
 });
 
-test("LLVC can use a 15ms playback cushion without changing RVC default", () => {
+test("playback cushion covers LLVC packet jitter without changing RVC default", () => {
   const context = fakeContext();
   const player = new StreamPlayer(context, 16000, 3, .015);
   player.enqueue(new Float32Array(208));

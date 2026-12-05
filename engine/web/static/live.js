@@ -2,7 +2,10 @@ import { StreamPlayer } from "./stream-audio.js";
 import { StreamDebug } from "./stream-debug.js";
 
 const $ = (id) => document.getElementById(id);
-const MAX_PENDING_SAMPLES = 32000; // two seconds, including the in-flight packet
+const MAX_PENDING_SAMPLES = 32000; // two seconds of unacknowledged input audio
+// 1 パケットずつ ACK を待つと、往復 20 ms を超えた分がそのまま入力待ちとして積み上がる。
+// 3 パケットまで先送りし、ACK は処理済みの通知として順に消費する。
+const MAX_INFLIGHT = 3;
 let session = null;
 let lastDebug = null;
 let llvcInstalled = false;
@@ -102,7 +105,8 @@ class LiveSession {
   constructor() {
     this.queue = [];
     this.pendingSamples = 0;
-    this.inflight = 0;
+    this.inflight = [];
+    this.debugPackets = [];
     this.stopping = false;
     this.captureStopped = false;
     this.stopSent = false;
@@ -189,8 +193,8 @@ class LiveSession {
             resolve();
           } else if (message.type === "ack") {
             this.recordDebug(message);
-            this.pendingSamples -= this.inflight;
-            this.inflight = 0;
+            // ACK は送信順に届くので、最も古い未確認パケットの分だけ待ちを減らす。
+            this.pendingSamples -= this.inflight.shift() ?? 0;
             this.stats(message);
             this.pump();
             this.updateDebugState();
@@ -221,7 +225,7 @@ class LiveSession {
     show("マイクの使用を許可してください…");
     const media = await navigator.mediaDevices.getUserMedia({ audio: {
       channelCount: 1, echoCancellation: false, autoGainControl: false,
-      // ?????????????????????????????? OFF?
+      // ブラウザのノイズ抑制は任意。声質が変わる場合があるため既定は OFF。
       noiseSuppression: $("micNoiseSuppression").checked,
     } });
     if (this.closed) { media.getTracks().forEach((t) => t.stop()); return; }
@@ -276,10 +280,11 @@ class LiveSession {
 
   recordDebug(message) {
     if (!this.debug) return;
-    this.debug.record({ packet: this.debugPacket, server: message.debug,
+    // ACK は送信順に届く。複数先送りしても要求と出力の対応が崩れないよう FIFO で消費する。
+    const packet = this.debugPackets.shift() ?? this.debugPacket;
+    this.debug.record({ packet, server: message.debug,
       output: this.debugOutput, ackMs: performance.now(), captureOrigin: this.captureOrigin,
       outputSr: this.player.sampleRate });
-    this.debugRequestPending = false;
     this.debugOutput = null;
     this.debug.device(this.context);
     renderDebug(this.debug, message.type === "done");
@@ -287,17 +292,19 @@ class LiveSession {
 
   markDebugSend(packet) {
     if (!this.debug) return;
-    this.debugRequestPending = true;
-    this.debugPacket = { receivedMs: packet.receivedMs, captureEnd: packet.captureEnd, seq: ++this.requestSeq,
+    const entry = { receivedMs: packet.receivedMs, captureEnd: packet.captureEnd, seq: ++this.requestSeq,
       sentMs: performance.now(), sentGraphTime: this.context.currentTime };
+    this.debugPacket = entry;
+    this.debugPackets.push(entry);
   }
 
   updateDebugState() {
     if (!this.debug) return;
+    const oldest = this.debugPackets[0];
     this.debug.clientState = {
       pending_audio_ms: this.pendingSamples / 16,
-      inflight_elapsed_ms: this.debugRequestPending ? performance.now() - this.debugPacket.sentMs : null,
-      inflight_request_seq: this.debugRequestPending ? this.debugPacket.seq : null,
+      inflight_elapsed_ms: oldest ? performance.now() - oldest.sentMs : null,
+      inflight_request_seq: oldest ? oldest.seq : null,
       state: this.closed ? "closed" : this.stopping ? "stopping" : "running",
     };
     renderDebug(this.debug);
@@ -327,14 +334,16 @@ class LiveSession {
   }
 
   pump() {
-    if (this.closed || !this.ready || this.inflight || this.ws.readyState !== WebSocket.OPEN) return;
-    const packet = this.queue.shift();
-    if (packet) {
+    if (this.closed || !this.ready || this.ws.readyState !== WebSocket.OPEN) return;
+    while (this.inflight.length < MAX_INFLIGHT) {
+      const packet = this.queue.shift();
+      if (!packet) break;
       const samples = this.debug ? packet.samples : packet;
-      this.inflight = samples.length;
+      this.inflight.push(samples.length);
       this.markDebugSend(packet);
       this.ws.send(samples.buffer);
-    } else if (this.stopping && this.captureStopped && !this.stopSent) {
+    }
+    if (!this.queue.length && this.stopping && this.captureStopped && !this.stopSent) {
       this.stopSent = true;
       this.markDebugSend({ receivedMs: performance.now(),
         captureEnd: this.captureOrigin + this.totalSamples / 16000 });
