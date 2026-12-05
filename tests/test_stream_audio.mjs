@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CaptureResampler, StreamPlayer } from "../engine/web/static/stream-audio.js";
+import { CaptureResampler, PlaybackResampler, StreamPlayer } from "../engine/web/static/stream-audio.js";
 
 function resample(input, sr, sizes) {
   const packets = [];
@@ -105,6 +105,36 @@ test("transferring a packet does not detach subsequent capture buffers", () => {
   assert(packets.every((p) => p.length === 320));
   // 先頭 200 サンプルは FIR の立ち上がり。以降は DC がそのまま通る。
   assert(packets.slice(1).every((p) => p.every((x) => Math.abs(x - 0.25) < 1e-6)));
+});
+
+test("playback resampling keeps phase across packets and matches one pass", () => {
+  const sr = 16000;
+  const outSr = 48000;
+  const input = Float32Array.from({ length: 208 * 40 }, (_, i) => Math.sin(2 * Math.PI * 220 * i / sr) * 0.5);
+  const chunked = [];
+  const resampler = new PlaybackResampler(sr, outSr);
+  for (let i = 0; i < input.length; i += 208) chunked.push(resampler.process(input.subarray(i, i + 208)));
+  const joined = new Float32Array(chunked.reduce((n, c) => n + c.length, 0));
+  let offset = 0;
+  for (const c of chunked) { joined.set(c, offset); offset += c.length; }
+  const once = new PlaybackResampler(sr, outSr).process(input);
+  assert(Math.abs(joined.length - once.length) <= 1, `${joined.length} vs ${once.length}`);
+  for (let i = 0; i < Math.min(joined.length, once.length); i++) {
+    assert(Math.abs(joined[i] - once[i]) < 1e-6, `sample ${i}: ${joined[i]} vs ${once[i]}`);
+  }
+});
+
+test("player resamples to the context rate instead of passing 16 kHz buffers", () => {
+  const context = fakeContext();
+  context.sampleRate = 48000;
+  const player = new StreamPlayer(context, 16000);
+  player.enqueue(new Float32Array(208).fill(0.2));
+  player.enqueue(new Float32Array(416).fill(0.2));
+  assert.deepEqual(context.buffers.map((b) => b.sr), [48000, 48000]);
+  assert.deepEqual(context.buffers.map((b) => b.length), [624, 1248]);
+  assert.equal(player.samples, 624); // 診断用のカウントは元の 16 kHz サンプル数
+  assert(Math.abs(context.sources[1].startTime - (context.sources[0].startTime + 624 / 48000)) < 1e-9);
+  assert.equal(player.underruns, 0);
 });
 
 function fakeContext() {

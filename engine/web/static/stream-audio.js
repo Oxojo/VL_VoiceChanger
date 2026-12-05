@@ -96,10 +96,53 @@ export class CaptureResampler {
   }
 }
 
+// 低いレートのバッファをそのまま Web Audio に渡すと、AudioBufferSourceNode ごとに
+// リサンプルされ、13 ms のような短いバッファでは継ぎ目がプツプツ音になる。
+// ここでコンテキストのレートへ位相を引き継いで変換し、継ぎ目を作らない。
+export class PlaybackResampler {
+  constructor(sourceRate, targetRate) {
+    this.ratio = sourceRate / targetRate;
+    this.pos = 0;
+    this.prev = 0;
+    this.started = false;
+  }
+
+  process(input) {
+    if (this.ratio === 1 || !input.length) return input;
+    if (!this.started) {
+      this.prev = input[0];
+      this.started = true;
+    }
+    const src = new Float32Array(input.length + 1);
+    src[0] = this.prev;
+    src.set(input, 1);
+    const ratio = this.ratio;
+    const out = new Float32Array(Math.ceil(input.length / ratio) + 1);
+    let pos = this.pos;
+    let count = 0;
+    // 浮動小数の誤差で境界ちょうどの位置を 1 サンプル余計に出すのを防ぐ。
+    // 境界のサンプルは次回の呼び出しで同じ位置から出力されるため欠落しない。
+    while (count < out.length && pos < src.length - 1 - 1e-9) {
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const a = src[idx];
+      out[count] = a + (src[idx + 1] - a) * frac;
+      pos += ratio;
+      count += 1;
+    }
+    this.pos = pos - (src.length - 1);
+    this.prev = input[input.length - 1];
+    return out.subarray(0, count);
+  }
+}
+
 export class StreamPlayer {
   constructor(context, sampleRate, maxSeconds = 3, leadSeconds = 0.05) {
     this.context = context;
-    this.sampleRate = sampleRate;
+    this.sourceRate = sampleRate;
+    // コンテキストのレートへ自分で変換し、バッファごとの再サンプルを避ける。
+    this.sampleRate = context.sampleRate || sampleRate;
+    this.resampler = new PlaybackResampler(sampleRate, this.sampleRate);
     this.maxSeconds = maxSeconds;
     this.leadSeconds = leadSeconds;
     this.nextTime = 0;
@@ -114,22 +157,24 @@ export class StreamPlayer {
 
   enqueue(samples) {
     if (!samples.length) return;
-    if (this.queuedSeconds + samples.length / this.sampleRate > this.maxSeconds) {
+    const seconds = samples.length / this.sourceRate;
+    if (this.queuedSeconds + seconds > this.maxSeconds) {
       throw new Error("再生待ちが長すぎます。設定を見直して再開してください");
     }
+    const firstSample = this.samples;
+    const converted = this.resampler.process(samples);
     const now = this.context.currentTime;
     if (this.samples && this.nextTime < now) this.underruns += 1;
     const start = this.samples && this.nextTime >= now ? this.nextTime : now + this.leadSeconds;
-    const buffer = this.context.createBuffer(1, samples.length, this.sampleRate);
-    buffer.copyToChannel(samples, 0);
+    const buffer = this.context.createBuffer(1, converted.length, this.sampleRate);
+    buffer.copyToChannel(converted, 0);
     const source = this.context.createBufferSource();
     source.buffer = buffer;
     source.connect(this.context.destination);
     this.sources.add(source);
     source.onended = () => { this.sources.delete(source); source.disconnect(); };
     source.start(start);
-    this.nextTime = start + samples.length / this.sampleRate;
-    const firstSample = this.samples;
+    this.nextTime = start + converted.length / this.sampleRate;
     this.samples += samples.length;
     return { startTime: start, graphTime: now, firstSample, samples: samples.length };
   }

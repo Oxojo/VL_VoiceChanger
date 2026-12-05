@@ -284,7 +284,7 @@ class LiveSession {
     const packet = this.debugPackets.shift() ?? this.debugPacket;
     this.debug.record({ packet, server: message.debug,
       output: this.debugOutput, ackMs: performance.now(), captureOrigin: this.captureOrigin,
-      outputSr: this.player.sampleRate });
+      outputSr: this.player.sourceRate });
     this.debugOutput = null;
     this.debug.device(this.context);
     renderDebug(this.debug, message.type === "done");
